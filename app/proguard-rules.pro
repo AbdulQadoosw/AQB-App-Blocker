@@ -1,0 +1,4 @@
+-keep class com.aqnetwork.appblocker.model.** { *; }
+-keepclassmembers class com.aqnetwork.appblocker.model.** { *; }
+-keepattributes *Annotation*
+-dontwarn okio.**

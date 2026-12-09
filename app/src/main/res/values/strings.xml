@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AQN App Blocker</string>
+    <string name="accessibility_service_label">AQN App Blocker Shield</string>
+    <string name="accessibility_service_description">Monitors foreground app launches to instantly block restricted applications according to your Permanent, Time-Based, and Manual focus rules, and prevents unauthorized tampering during active lock windows.</string>
+    <string name="device_admin_label">AQN App Blocker Guard</string>
+    <string name="device_admin_description">Prevents accidental or unauthorized uninstallation of AQN App Blocker while protection rules are active.</string>
+</resources>

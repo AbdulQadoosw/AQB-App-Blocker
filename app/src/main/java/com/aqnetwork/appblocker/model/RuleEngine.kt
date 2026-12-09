@@ -1,0 +1,302 @@
+package com.aqnetwork.appblocker.model
+
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+/**
+ * Pure Kotlin state machine governing AppRule validation, Permanent Stealth immutability,
+ * Time-Based schedules, Manual toggles, Daytime Timed Research, and O(1) lookup caching.
+ */
+class RuleEngine(initialRules: List<AppRule> = emptyList()) {
+
+    private val lock = Any()
+    private val rules: MutableList<AppRule> = initialRules.toMutableList()
+    private var ruleLookup: Map<String, AppRule> = emptyMap()
+    private val createdFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+
+    init {
+        rebuildCacheLocked()
+    }
+
+    private fun rebuildCacheLocked() {
+        ruleLookup = rules.associateBy { it.packageName.trim().lowercase() }
+    }
+
+    fun getAllRules(): List<AppRule> = synchronized(lock) { rules.toList() }
+
+    /**
+     * Returns only non-stealth rules for dashboard and management UI lists.
+     * Permanent Stealth rules remain 100% invisible ("zero visual trace").
+     */
+    fun getVisibleRulesForUi(): List<AppRule> = synchronized(lock) {
+        rules.filter { !it.isPermanentStealth() }
+    }
+
+    fun findByPackage(packageName: String): AppRule? = synchronized(lock) {
+        ruleLookup[packageName.trim().lowercase()]
+    }
+
+    /**
+     * Fast O(1) package evaluation invoked by AccessibilityService on foreground app launch.
+     */
+    fun evaluatePackageNow(
+        packageName: String?,
+        now: Calendar = Calendar.getInstance()
+    ): BlockDecision {
+        if (packageName.isNullOrBlank()) {
+            return BlockDecision(false, BlockReason.NONE, "No package")
+        }
+        if (SafeAppsAllowlist.isProtectedPackage(packageName)) {
+            return BlockDecision(false, BlockReason.PROTECTED_ALLOWLIST, "Protected 24/7")
+        }
+        val rule = synchronized(lock) { ruleLookup[packageName.trim().lowercase()] }
+            ?: return BlockDecision(false, BlockReason.NONE, "Unlisted")
+
+        return ScheduleManager.evaluateRuleBlockState(rule, now)
+    }
+
+    fun addOrUpdateRule(
+        packageName: String,
+        appName: String,
+        mode: BlockMode,
+        scheduleStart: String = "",
+        scheduleEnd: String = "",
+        enabled: Boolean = true,
+        nightFocusEnabled: Boolean = false,
+        allowTimedResearch: Boolean = false,
+        category: String = AppRule.CATEGORY_CUSTOM,
+        now: Calendar = Calendar.getInstance()
+    ): RuleActionResult = synchronized(lock) {
+        val cleanPkg = packageName.trim().lowercase()
+        if (cleanPkg.isBlank() || !cleanPkg.contains(".")) {
+            return RuleActionResult(false, "Invalid Android package name.")
+        }
+        if (SafeAppsAllowlist.isProtectedPackage(cleanPkg)) {
+            return RuleActionResult(false, "'$appName' is on the 24/7 Safe Allowlist and cannot be blocked.")
+        }
+
+        val cleanName = appName.trim().ifEmpty { cleanPkg }
+        val isPerm = mode == BlockMode.PERMANENT
+        val isTimed = mode == BlockMode.TIME_BASED
+
+        var normStart = ""
+        var normEnd = ""
+        if (isTimed) {
+            if (!ScheduleManager.isValidTimeFormat(scheduleStart) || !ScheduleManager.isValidTimeFormat(scheduleEnd)) {
+                return RuleActionResult(false, "Please enter valid start and end times in 24-hour HH:mm format (e.g. 20:00 and 08:00).")
+            }
+            normStart = ScheduleManager.normalizeTime(scheduleStart)
+            normEnd = ScheduleManager.normalizeTime(scheduleEnd)
+        }
+
+        val existingIdx = rules.indexOfFirst { it.packageName.equals(cleanPkg, ignoreCase = true) }
+        if (existingIdx != -1) {
+            val existing = rules[existingIdx]
+            if (existing.isPermanentStealth()) {
+                return RuleActionResult(
+                    false,
+                    "This app is in Permanent Stealth Mode and cannot be viewed, modified, or unblocked."
+                )
+            }
+            val updated = existing.copy(
+                appName = cleanName,
+                mode = mode,
+                scheduleStart = normStart,
+                scheduleEnd = normEnd,
+                hidden = isPerm,
+                locked = isPerm,
+                enabled = when {
+                    isPerm -> true
+                    isTimed -> ScheduleManager.isTimeRangeActive(normStart, normEnd, now)
+                    else -> enabled
+                },
+                nightFocusEnabled = if (isPerm || isTimed) false else nightFocusEnabled,
+                allowTimedResearch = if (isPerm || isTimed) false else allowTimedResearch,
+                researchSessionActive = false,
+                researchSessionExpiresAt = 0L,
+                category = category
+            )
+            rules[existingIdx] = updated
+            rebuildCacheLocked()
+            return RuleActionResult(true, "Rule updated successfully.", updated)
+        }
+
+        val initialEnabled = when {
+            isPerm -> true
+            isTimed -> ScheduleManager.isTimeRangeActive(normStart, normEnd, now)
+            else -> enabled
+        }
+
+        val created = AppRule(
+            id = UUID.randomUUID().toString(),
+            packageName = cleanPkg,
+            appName = cleanName,
+            mode = mode,
+            scheduleStart = normStart,
+            scheduleEnd = normEnd,
+            hidden = isPerm,
+            locked = isPerm,
+            enabled = initialEnabled,
+            nightFocusEnabled = if (isPerm || isTimed) false else nightFocusEnabled,
+            allowTimedResearch = if (isPerm || isTimed) false else allowTimedResearch,
+            category = category,
+            createdAt = createdFormat.format(Date(now.timeInMillis))
+        )
+        rules.add(created)
+        rebuildCacheLocked()
+        return RuleActionResult(true, "App rule added successfully.", created)
+    }
+
+    fun toggleRule(
+        packageName: String,
+        now: Calendar = Calendar.getInstance()
+    ): RuleActionResult = synchronized(lock) {
+        val idx = rules.indexOfFirst { it.packageName.equals(packageName.trim(), ignoreCase = true) }
+        if (idx == -1) return RuleActionResult(false, "App rule not found.")
+
+        val target = rules[idx]
+        if (target.isPermanentStealth()) {
+            return RuleActionResult(false, "Permanent Stealth rules are strictly irreversible and cannot be unlocked.")
+        }
+        if (target.isTimeBased()) {
+            val active = ScheduleManager.isTimeRangeActive(target.scheduleStart, target.scheduleEnd, now)
+            return if (active) {
+                RuleActionResult(false, "Scheduled Lock active (${target.scheduleStart} - ${target.scheduleEnd}). Unlocks automatically at ${target.scheduleEnd}.")
+            } else {
+                RuleActionResult(false, "Automated schedule (${target.scheduleStart} - ${target.scheduleEnd}). Locks automatically at ${target.scheduleStart}.")
+            }
+        }
+        if (target.nightFocusEnabled && ScheduleManager.isNightFocusActive(now)) {
+            return RuleActionResult(false, "Night Focus Active (8:00 PM - 8:00 AM). Locked until 8:00 AM.")
+        }
+
+        // If a Timed Research session is currently active, toggling locks immediately
+        if (target.researchSessionActive && target.researchSessionExpiresAt > now.timeInMillis) {
+            val relocked = target.copy(
+                enabled = true,
+                researchSessionActive = false,
+                researchSessionExpiresAt = 0L
+            )
+            rules[idx] = relocked
+            rebuildCacheLocked()
+            return RuleActionResult(true, "${target.appName} research session ended. App locked.", relocked)
+        }
+
+        val toggled = target.copy(
+            enabled = !target.enabled,
+            researchSessionActive = false,
+            researchSessionExpiresAt = 0L
+        )
+        rules[idx] = toggled
+        rebuildCacheLocked()
+        val msg = if (toggled.enabled) "${toggled.appName} Blocked (ON)" else "${toggled.appName} Allowed (OFF)"
+        return RuleActionResult(true, msg, toggled)
+    }
+
+    fun startResearchSession(
+        packageName: String,
+        durationMinutes: Int,
+        now: Calendar = Calendar.getInstance()
+    ): RuleActionResult = synchronized(lock) {
+        if (ScheduleManager.isNightFocusActive(now)) {
+            return RuleActionResult(false, "Night Focus Active (8:00 PM - 8:00 AM). Timed research unlocks at 8:00 AM.")
+        }
+        val idx = rules.indexOfFirst { it.packageName.equals(packageName.trim(), ignoreCase = true) }
+        if (idx == -1) return RuleActionResult(false, "App rule not found.")
+
+        val target = rules[idx]
+        if (target.isPermanentStealth() || target.isTimeBased()) {
+            return RuleActionResult(false, "Timed research is only available on daytime manual research rules.")
+        }
+        val expiresAt = ScheduleManager.computeResearchExpirationMillis(durationMinutes, now)
+        val updated = target.copy(
+            enabled = false,
+            researchSessionActive = true,
+            researchSessionExpiresAt = expiresAt
+        )
+        rules[idx] = updated
+        rebuildCacheLocked()
+        val expStr = ScheduleManager.formatTimestamp(expiresAt)
+        return RuleActionResult(true, "${target.appName} unlocked for $durationMinutes min (until $expStr).", updated)
+    }
+
+    fun expireTimeLimits(now: Calendar = Calendar.getInstance()): Boolean = synchronized(lock) {
+        var changed = false
+        val nightActive = ScheduleManager.isNightFocusActive(now)
+
+        for (i in rules.indices) {
+            val r = rules[i]
+            if (r.researchSessionActive && r.researchSessionExpiresAt > 0L) {
+                if (now.timeInMillis >= r.researchSessionExpiresAt || nightActive) {
+                    rules[i] = r.copy(
+                        enabled = true,
+                        researchSessionActive = false,
+                        researchSessionExpiresAt = 0L
+                    )
+                    changed = true
+                }
+            }
+            if (r.isTimeBased()) {
+                val schedActive = ScheduleManager.isTimeRangeActive(r.scheduleStart, r.scheduleEnd, now)
+                if (r.enabled != schedActive) {
+                    rules[i] = r.copy(enabled = schedActive)
+                    changed = true
+                }
+            }
+        }
+        if (changed) rebuildCacheLocked()
+        return changed
+    }
+
+    fun removeRule(packageName: String): RuleActionResult = synchronized(lock) {
+        val idx = rules.indexOfFirst { it.packageName.equals(packageName.trim(), ignoreCase = true) }
+        if (idx == -1) return RuleActionResult(false, "App rule not found.")
+
+        val target = rules[idx]
+        if (target.isPermanentStealth()) {
+            return RuleActionResult(false, "Permanent Stealth rules are irreversible and cannot be deleted.")
+        }
+        rules.removeAt(idx)
+        rebuildCacheLocked()
+        return RuleActionResult(true, "${target.appName} removed from block rules.")
+    }
+
+    fun seedInstalledNightFocusPresets(
+        installedPackageNames: Set<String>,
+        now: Calendar = Calendar.getInstance()
+    ): Int = synchronized(lock) {
+        val existingSet = rules.map { it.packageName.lowercase() }.toHashSet()
+        var added = 0
+        for (preset in SafeAppsAllowlist.NIGHT_FOCUS_PRESETS) {
+            val pkg = preset.packageName.lowercase()
+            if (installedPackageNames.contains(pkg) && !existingSet.contains(pkg)) {
+                rules.add(
+                    AppRule(
+                        id = UUID.randomUUID().toString(),
+                        packageName = pkg,
+                        appName = preset.defaultName,
+                        mode = BlockMode.MANUAL,
+                        enabled = true,
+                        nightFocusEnabled = true,
+                        allowTimedResearch = preset.allowTimedResearch,
+                        category = preset.category,
+                        createdAt = createdFormat.format(Date(now.timeInMillis))
+                    )
+                )
+                existingSet.add(pkg)
+                added++
+            }
+        }
+        if (added > 0) rebuildCacheLocked()
+        return added
+    }
+
+    fun replaceAll(newRules: List<AppRule>) = synchronized(lock) {
+        rules.clear()
+        rules.addAll(newRules)
+        rebuildCacheLocked()
+    }
+}
