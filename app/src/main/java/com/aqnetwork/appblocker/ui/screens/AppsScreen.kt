@@ -102,7 +102,7 @@ fun AppsScreen(
                     mode = mode,
                     scheduleStart = start,
                     scheduleEnd = end,
-                    enabled = true,
+                    enabled = if (mode == BlockMode.MANUAL) (existing?.enabled ?: true) else true,
                     nightFocusEnabled = nightFocus,
                     allowTimedResearch = timedResearch,
                     category = dialogTargetCategory
@@ -257,7 +257,12 @@ fun AppsScreen(
                                 dialogTargetCategory = rule.category
                             },
                             onToggleOrResearchClick = {
-                                if (rule.allowTimedResearch && rule.mode == BlockMode.MANUAL) {
+                                val decision = ScheduleManager.evaluateRuleBlockState(rule)
+                                val isResActive = rule.researchSessionActive &&
+                                    rule.researchSessionExpiresAt > System.currentTimeMillis()
+                                if (rule.allowTimedResearch && rule.mode == BlockMode.MANUAL &&
+                                    (decision.isBlocked || isResActive)
+                                ) {
                                     researchDialogRule = rule
                                 } else {
                                     val res = AppRuleRepository.toggleRule(rule.packageName)

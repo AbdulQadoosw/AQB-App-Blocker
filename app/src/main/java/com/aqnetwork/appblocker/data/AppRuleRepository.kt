@@ -9,19 +9,23 @@ import com.aqnetwork.appblocker.model.RuleActionResult
 import com.aqnetwork.appblocker.model.RuleEngine
 import com.aqnetwork.appblocker.scanner.InstalledAppsScanner
 import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Calendar
 
 /**
- * Persistent SharedPreferences + Gson repository wrapping [RuleEngine].
+ * Persistent SharedPreferences repository wrapping [RuleEngine].
+ *
+ * Uses concrete Array<AppRule> deserialization (immune to R8 generic TypeToken erasure),
+ * synchronous commit(), and redundant backup storage so rules NEVER vanish across
+ * screen locks, Doze, offline transitions, or device reboots.
  */
 object AppRuleRepository {
 
     private const val PREFS_NAME = "aqn_app_blocker_v2_prefs"
     private const val KEY_RULES_JSON = "app_rules_json"
+    private const val KEY_RULES_BACKUP_JSON = "app_rules_backup_json"
     private const val KEY_INITIAL_SEEDED = "initial_presets_seeded_v1"
     private const val KEY_PROTECTION_ENABLED = "protection_enabled"
     private const val KEY_SETTINGS_GUARD_ENABLED = "settings_guard_enabled"
@@ -53,26 +57,41 @@ object AppRuleRepository {
         _protectionEnabledFlow.value = sp.getBoolean(KEY_PROTECTION_ENABLED, true)
         _settingsGuardEnabledFlow.value = sp.getBoolean(KEY_SETTINGS_GUARD_ENABLED, true)
 
-        val savedJson = sp.getString(KEY_RULES_JSON, null)
-        val loadedRules: List<AppRule> = if (!savedJson.isNullOrBlank()) {
-            try {
-                val type = object : TypeToken<List<AppRule>>() {}.type
-                gson.fromJson<List<AppRule>>(savedJson, type) ?: emptyList()
-            } catch (_: Exception) {
-                emptyList()
+        val primaryJson = sp.getString(KEY_RULES_JSON, null)
+        val backupJson = sp.getString(KEY_RULES_BACKUP_JSON, null)
+        val loadedRules = parseRulesJsonSafe(primaryJson)
+            ?: parseRulesJsonSafe(backupJson)
+
+        if (loadedRules != null) {
+            engine.replaceAll(loadedRules)
+            // Repair primary if it came from backup
+            if (parseRulesJsonSafe(primaryJson) == null && loadedRules.isNotEmpty()) {
+                persistCurrentState()
+            } else {
+                publishFlows()
             }
-        } else emptyList()
+        }
 
-        engine.replaceAll(loadedRules)
-
-        // First launch: auto-detect installed social/browser apps and enroll in 8 PM - 8 AM Night Focus
+        // First launch (or recovery if never successfully seeded yet)
         if (!sp.getBoolean(KEY_INITIAL_SEEDED, false)) {
             val installedPkgs = InstalledAppsScanner.getInstalledPackageSet(appCtx)
             engine.seedInstalledNightFocusPresets(installedPkgs)
-            sp.edit().putBoolean(KEY_INITIAL_SEEDED, true).apply()
+            sp.edit().putBoolean(KEY_INITIAL_SEEDED, true).commit()
             persistCurrentState()
-        } else {
+        } else if (loadedRules == null) {
+            // Do NOT overwrite stored JSON if both failed to parse; only publish current memory
             publishFlows()
+        }
+    }
+
+    private fun parseRulesJsonSafe(json: String?): List<AppRule>? {
+        if (json.isNullOrBlank()) return null
+        return try {
+            // Concrete Array<AppRule> class avoids Java generic TypeToken erasure under R8
+            val arr = gson.fromJson(json, Array<AppRule>::class.java) ?: return null
+            arr.filter { !it.packageName.isNullOrBlank() }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -81,12 +100,12 @@ object AppRuleRepository {
     fun isSettingsGuardEnabled(): Boolean = _settingsGuardEnabledFlow.value
 
     fun setProtectionEnabled(enabled: Boolean) {
-        prefs?.edit()?.putBoolean(KEY_PROTECTION_ENABLED, enabled)?.apply()
+        prefs?.edit()?.putBoolean(KEY_PROTECTION_ENABLED, enabled)?.commit()
         _protectionEnabledFlow.value = enabled
     }
 
     fun setSettingsGuardEnabled(enabled: Boolean) {
-        prefs?.edit()?.putBoolean(KEY_SETTINGS_GUARD_ENABLED, enabled)?.apply()
+        prefs?.edit()?.putBoolean(KEY_SETTINGS_GUARD_ENABLED, enabled)?.commit()
         _settingsGuardEnabledFlow.value = enabled
     }
 
@@ -165,8 +184,11 @@ object AppRuleRepository {
 
     private fun persistCurrentState() {
         val all = engine.getAllRules()
-        val json = gson.toJson(all)
-        prefs?.edit()?.putString(KEY_RULES_JSON, json)?.apply()
+        val json = gson.toJson(all.toTypedArray())
+        prefs?.edit()
+            ?.putString(KEY_RULES_JSON, json)
+            ?.putString(KEY_RULES_BACKUP_JSON, json)
+            ?.commit()
         publishFlows()
     }
 

@@ -34,21 +34,32 @@ class SettingsTamperGuardTest {
     )
 
     @Test
-    fun normalSettingsNavigation_isAllowed() {
-        val decision = SettingsTamperGuard.inspectWindowTexts(
+    fun normalSettingsAndAccessibilityOverviewList_areAllowedWithoutFalsePositives() {
+        val wifiDecision = SettingsTamperGuard.inspectWindowTexts(
             foregroundPackage = "com.android.settings",
-            windowTexts = listOf("Network & internet", "Wi-Fi", "Connected to Office_5G", "Bluetooth"),
+            windowTexts = listOf("Network & internet", "Wi-Fi", "Connected to Office_5G", "Bluetooth", "Date & time"),
             rules = listOf(permanentRule),
             protectionEnabled = true,
             settingsGuardEnabled = true,
             now = calAt(14, 0)
         )
-        assertFalse(decision.shouldBlock)
-        assertEquals(SettingsTamperGuard.TamperType.NONE, decision.tamperType)
+        assertFalse(wifiDecision.shouldBlock)
+        assertEquals(SettingsTamperGuard.TamperType.NONE, wifiDecision.tamperType)
+
+        // Opening Settings -> Accessibility main list showing "Accessibility" & "AQN App Blocker Shield" should NOT lock out Settings!
+        val accessibilityMenuDecision = SettingsTamperGuard.inspectWindowTexts(
+            foregroundPackage = "com.android.settings",
+            windowTexts = listOf("Accessibility", "Downloaded apps", "AQN App Blocker Shield", "On", "TalkBack", "Off"),
+            rules = listOf(permanentRule),
+            protectionEnabled = true,
+            settingsGuardEnabled = true,
+            now = calAt(21, 0)
+        )
+        assertFalse(accessibilityMenuDecision.shouldBlock)
     }
 
     @Test
-    fun forceStopAndAccessibilityDisableForSelf_areBlockedDuringActiveLock() {
+    fun forceStopAndAccessibilityDetailToggleForSelf_areBlockedDuringActiveLock() {
         val forceStopDecision = SettingsTamperGuard.inspectWindowTexts(
             foregroundPackage = "com.android.settings",
             windowTexts = listOf("App info", "AQN App Blocker", "Open", "Uninstall", "Force stop"),
@@ -60,7 +71,7 @@ class SettingsTamperGuardTest {
         assertTrue(forceStopDecision.shouldBlock)
         assertEquals(SettingsTamperGuard.TamperType.SELF_APP_OR_SERVICE_TAMPER, forceStopDecision.tamperType)
 
-        val accessibilityOffDecision = SettingsTamperGuard.inspectWindowTexts(
+        val accessibilityDetailDecision = SettingsTamperGuard.inspectWindowTexts(
             foregroundPackage = "com.android.settings",
             windowTexts = listOf("Accessibility", "AQN App Blocker Shield", "Use AQN App Blocker Shield", "On"),
             rules = emptyList(),
@@ -68,8 +79,8 @@ class SettingsTamperGuardTest {
             settingsGuardEnabled = true,
             now = calAt(21, 0) // Night Focus active
         )
-        assertTrue(accessibilityOffDecision.shouldBlock)
-        assertEquals(SettingsTamperGuard.TamperType.SELF_APP_OR_SERVICE_TAMPER, accessibilityOffDecision.tamperType)
+        assertTrue(accessibilityDetailDecision.shouldBlock)
+        assertEquals(SettingsTamperGuard.TamperType.SELF_APP_OR_SERVICE_TAMPER, accessibilityDetailDecision.tamperType)
     }
 
     @Test
@@ -98,10 +109,10 @@ class SettingsTamperGuardTest {
     }
 
     @Test
-    fun clockTampering_isBlockedDuringNightFocusOrScheduledWindow() {
+    fun clockTamperingDetailPage_isBlockedDuringNightFocusOrScheduledWindow() {
         val dateTamper = SettingsTamperGuard.inspectWindowTexts(
             foregroundPackage = "com.android.settings",
-            windowTexts = listOf("Date & time", "Set time automatically", "Time zone"),
+            windowTexts = listOf("Date & time", "Set time automatically", "Set time zone automatically"),
             rules = emptyList(),
             protectionEnabled = true,
             settingsGuardEnabled = true,
@@ -126,7 +137,7 @@ class SettingsTamperGuardTest {
             rules = listOf(manualOff),
             protectionEnabled = true,
             settingsGuardEnabled = true,
-            now = calAt(14, 0) // Daytime, no rules active
+            now = calAt(14, 0)
         )
         assertFalse(decision.shouldBlock)
     }

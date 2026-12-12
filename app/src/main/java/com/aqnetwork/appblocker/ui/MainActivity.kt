@@ -159,6 +159,7 @@ private fun AqnMainScaffold() {
             when (currentTab) {
                 "overview" -> DashboardScreen(
                     visibleRules = visibleRules,
+                    allRules = allRules,
                     protectionEnabled = protectionEnabled,
                     isAccessibilityReady = isAccessibilityReady,
                     permissionsReadyCount = permissionsReadyCount,

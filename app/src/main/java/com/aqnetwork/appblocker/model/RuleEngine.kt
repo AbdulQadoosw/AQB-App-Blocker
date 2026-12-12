@@ -15,7 +15,9 @@ class RuleEngine(initialRules: List<AppRule> = emptyList()) {
     private val lock = Any()
     private val rules: MutableList<AppRule> = initialRules.toMutableList()
     private var ruleLookup: Map<String, AppRule> = emptyMap()
-    private val createdFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+    private val createdFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+    }
 
     init {
         rebuildCacheLocked()
@@ -143,7 +145,7 @@ class RuleEngine(initialRules: List<AppRule> = emptyList()) {
             nightFocusEnabled = if (isPerm || isTimed) false else nightFocusEnabled,
             allowTimedResearch = if (isPerm || isTimed) false else allowTimedResearch,
             category = category,
-            createdAt = createdFormat.format(Date(now.timeInMillis))
+            createdAt = createdFormat.get()?.format(Date(now.timeInMillis)) ?: ""
         )
         rules.add(created)
         rebuildCacheLocked()
@@ -279,11 +281,11 @@ class RuleEngine(initialRules: List<AppRule> = emptyList()) {
                         packageName = pkg,
                         appName = preset.defaultName,
                         mode = BlockMode.MANUAL,
-                        enabled = true,
+                        enabled = false,
                         nightFocusEnabled = true,
                         allowTimedResearch = preset.allowTimedResearch,
                         category = preset.category,
-                        createdAt = createdFormat.format(Date(now.timeInMillis))
+                        createdAt = createdFormat.get()?.format(Date(now.timeInMillis)) ?: ""
                     )
                 )
                 existingSet.add(pkg)

@@ -34,6 +34,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun DashboardScreen(
     visibleRules: List<AppRule>,
+    allRules: List<AppRule>,
     protectionEnabled: Boolean,
     isAccessibilityReady: Boolean,
     permissionsReadyCount: Int,
@@ -173,11 +174,15 @@ fun DashboardScreen(
                         Switch(
                             checked = protectionEnabled,
                             onCheckedChange = { wantEnable ->
-                                if (!wantEnable && focusStatus.isLocked) {
+                                val hasStrictImmutable = allRules.any {
+                                    it.isPermanentStealth() ||
+                                        (it.isTimeBased() && ScheduleManager.isTimeRangeActive(it.scheduleStart, it.scheduleEnd))
+                                }
+                                if (!wantEnable && (focusStatus.isLocked || hasStrictImmutable)) {
                                     Toast.makeText(
                                         context,
-                                        "Night Focus Active (8 PM – 8 AM): Shield cannot be paused.",
-                                        Toast.LENGTH_SHORT
+                                        "Active Night Focus, Permanent Stealth, or Scheduled locks cannot be paused.",
+                                        Toast.LENGTH_LONG
                                     ).show()
                                 } else {
                                     AppRuleRepository.setProtectionEnabled(wantEnable)
@@ -330,7 +335,11 @@ fun DashboardScreen(
                         rule = rule,
                         decision = decision,
                         onActionClick = {
-                            if (rule.allowTimedResearch && rule.mode == BlockMode.MANUAL) {
+                            val isResActive = rule.researchSessionActive &&
+                                rule.researchSessionExpiresAt > System.currentTimeMillis()
+                            if (rule.allowTimedResearch && rule.mode == BlockMode.MANUAL &&
+                                (decision.isBlocked || isResActive)
+                            ) {
                                 activeResearchRule = rule
                             } else {
                                 val res = AppRuleRepository.toggleRule(rule.packageName)

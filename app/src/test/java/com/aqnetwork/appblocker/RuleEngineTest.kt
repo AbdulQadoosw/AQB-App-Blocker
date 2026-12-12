@@ -98,7 +98,14 @@ class RuleEngineTest {
         // ChatGPT excluded because it's on SafeAllowlist; Chrome + Instagram seeded
         assertEquals(2, seeded)
 
-        // At 10:00 AM (Daytime), Chrome is blocked by default
+        // By default seeded presets allow daytime use (10 AM), while strictly locking during Night Focus (9 PM)
+        assertFalse(engine.evaluatePackageNow("com.android.chrome", calAt(10, 0)).isBlocked)
+        val nightDecision = engine.evaluatePackageNow("com.android.chrome", calAt(21, 0))
+        assertTrue(nightDecision.isBlocked)
+        assertEquals(BlockReason.NIGHT_FOCUS_LOCK, nightDecision.reason)
+
+        // Toggle Chrome ON during daytime -> blocked
+        assertTrue(engine.toggleRule("com.android.chrome", calAt(10, 0)).success)
         assertTrue(engine.evaluatePackageNow("com.android.chrome", calAt(10, 0)).isBlocked)
 
         // Cannot start research at 9:00 PM
