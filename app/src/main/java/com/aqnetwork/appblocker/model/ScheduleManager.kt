@@ -6,8 +6,8 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Evaluates Global Night Focus (8:00 PM - 8:00 AM), per-app custom HH:mm schedules
- * (supporting both overnight and daytime windows), and daytime Timed Research sessions.
+ * Evaluates Global Night Focus (8:00 PM - 8:00 AM), per-app custom HH:mm schedules,
+ * daytime Timed Research sessions, and Session Max Limit + Cooldown quotas.
  */
 object ScheduleManager {
 
@@ -18,6 +18,9 @@ object ScheduleManager {
     private val dateTimeFormat = ThreadLocal.withInitial {
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
     }
+    private val dayDateFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    }
 
     data class FocusStatus(
         val isLocked: Boolean,
@@ -26,6 +29,10 @@ object ScheduleManager {
         val remainingText: String,
         val nextTransitionMillis: Long
     )
+
+    fun todayDateString(now: Calendar = Calendar.getInstance()): String {
+        return dayDateFormat.get()?.format(Date(now.timeInMillis)) ?: ""
+    }
 
     /** Global Night Focus window: 8:00 PM (20:00) through 7:59:59 AM (unlocks at 8:00 AM). */
     fun isNightFocusActive(now: Calendar = Calendar.getInstance()): Boolean {
@@ -98,12 +105,6 @@ object ScheduleManager {
         return String.format(Locale.US, "%02d:%02d", mins / 60, mins % 60)
     }
 
-    /**
-     * Evaluates whether a custom HH:mm - HH:mm window is active at [now].
-     * - Overnight (start > end, e.g. 20:00 to 08:00): active when curr >= start || curr < end.
-     * - Same-day (start < end, e.g. 09:00 to 17:00): active when curr >= start && curr < end.
-     * - Equal (start == end): always active.
-     */
     fun isTimeRangeActive(
         startHHmm: String?,
         endHHmm: String?,
@@ -121,10 +122,6 @@ object ScheduleManager {
         }
     }
 
-    /**
-     * Computes expiration timestamp (epoch millis) for a daytime Timed Research session,
-     * capped strictly at 8:00 PM today so sessions never leak into Night Focus lock.
-     */
     fun computeResearchExpirationMillis(
         durationMinutes: Int,
         now: Calendar = Calendar.getInstance()
@@ -154,9 +151,19 @@ object ScheduleManager {
         val diff = expiresAtMillis - nowMillis
         if (diff <= 0L) return "Expired"
         val totalSecs = diff / 1000L
-        val mins = totalSecs / 60L
+        val hours = totalSecs / 3600L
+        val mins = (totalSecs % 3600L) / 60L
         val secs = totalSecs % 60L
-        return if (mins > 0L) "${mins}m ${secs}s left" else "${secs}s left"
+        return when {
+            hours > 0L -> "${hours}h ${mins}m left"
+            mins > 0L -> "${mins}m ${secs}s left"
+            else -> "${secs}s left"
+        }
+    }
+
+    fun getEffectiveSessionsUsedToday(rule: AppRule, now: Calendar = Calendar.getInstance()): Int {
+        val today = todayDateString(now)
+        return if (rule.lastSessionDate == today) rule.sessionsUsedToday else 0
     }
 
     /**
@@ -216,32 +223,67 @@ object ScheduleManager {
             )
         }
 
-        // 5. Daytime Timed Research Session exception (8:00 AM - 8:00 PM)
-        if (!nightActive && rule.allowTimedResearch &&
+        // 5. Active Daytime Timed Research / Quota Session (8:00 AM - 8:00 PM)
+        if (!nightActive && (rule.allowTimedResearch || rule.maxSessionsPerDay > 0) &&
             rule.researchSessionActive && rule.researchSessionExpiresAt > now.timeInMillis
         ) {
             val rem = formatRemainingDuration(rule.researchSessionExpiresAt, now.timeInMillis)
+            val quotaNote = if (rule.maxSessionsPerDay > 0) {
+                val used = getEffectiveSessionsUsedToday(rule, now)
+                " • $used/${rule.maxSessionsPerDay}"
+            } else ""
             return BlockDecision(
                 isBlocked = false,
                 reason = BlockReason.RESEARCH_SESSION_ACTIVE,
-                statusText = "Research: $rem",
+                statusText = "Session: $rem$quotaNote",
                 unlockHint = "Re-blocks automatically when timer ends"
             )
         }
 
-        // 6. Standard Manual Toggle state
+        // 6. Session Quota / Mandatory Cooldown enforcement
+        if (rule.maxSessionsPerDay > 0) {
+            val usedToday = getEffectiveSessionsUsedToday(rule, now)
+            if (usedToday >= rule.maxSessionsPerDay) {
+                return BlockDecision(
+                    isBlocked = true,
+                    reason = BlockReason.DAILY_QUOTA_EXHAUSTED,
+                    statusText = "Daily Quota Used ($usedToday/${rule.maxSessionsPerDay} today)",
+                    unlockHint = "Resets automatically tomorrow"
+                )
+            }
+            if (rule.cooldownUntilMillis > now.timeInMillis) {
+                val cdRem = formatRemainingDuration(rule.cooldownUntilMillis, now.timeInMillis)
+                return BlockDecision(
+                    isBlocked = true,
+                    reason = BlockReason.COOLDOWN_ACTIVE,
+                    statusText = "Cooldown: $cdRem",
+                    unlockHint = "Mandatory cooldown active before next session"
+                )
+            }
+        }
+
+        // 7. Standard Manual Toggle state
         return if (rule.enabled) {
+            val hint = when {
+                rule.maxSessionsPerDay > 0 -> {
+                    val used = getEffectiveSessionsUsedToday(rule, now)
+                    "Quota Ready ($used/${rule.maxSessionsPerDay} • ${rule.sessionDurationMinutes}m)"
+                }
+                rule.allowTimedResearch -> "Blocked (Tap UNLOCK to Research)"
+                else -> "Manual: Blocked (ON)"
+            }
             BlockDecision(
                 isBlocked = true,
                 reason = BlockReason.MANUAL_ENABLED,
-                statusText = if (rule.allowTimedResearch) "Blocked (Tap UNLOCK to Research)" else "Manual: Blocked (ON)",
+                statusText = hint,
                 unlockHint = "Blocked by Manual rule"
             )
         } else {
+            val pauseTag = if (rule.urgePauseEnabled) " • Urge Pause" else ""
             BlockDecision(
                 isBlocked = false,
                 reason = BlockReason.MANUAL_ENABLED,
-                statusText = "Manual: Allowed (OFF)"
+                statusText = "Manual: Allowed (OFF)$pauseTag"
             )
         }
     }

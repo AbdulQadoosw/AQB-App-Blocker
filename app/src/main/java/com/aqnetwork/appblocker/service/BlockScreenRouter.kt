@@ -7,13 +7,13 @@ import android.os.Looper
 import android.widget.Toast
 
 /**
- * Decouples the Accessibility blocker service from Step 3's BlockedAppActivity UI
- * using explicit Action discovery via PackageManager, with Toast fallback if no UI
- * screen activity is registered yet.
+ * Launches full-screen BlockedAppActivity or Mindful UrgePauseActivity cleanly via explicit Actions.
  */
 object BlockScreenRouter {
 
     const val ACTION_SHOW_BLOCKED_SCREEN = "com.aqnetwork.appblocker.ACTION_SHOW_BLOCKED_SCREEN"
+    const val ACTION_SHOW_URGE_PAUSE = "com.aqnetwork.appblocker.ACTION_SHOW_URGE_PAUSE"
+
     const val EXTRA_BLOCKED_PACKAGE = "extra_blocked_package"
     const val EXTRA_APP_NAME = "extra_app_name"
     const val EXTRA_REASON_TITLE = "extra_reason_title"
@@ -52,13 +52,36 @@ object BlockScreenRouter {
             } catch (_: Exception) {}
         }
 
-        // Clean user-facing fallback if BlockedAppActivity isn't attached yet
         mainHandler.post {
             Toast.makeText(
                 context.applicationContext,
                 "$appName Blocked — $reasonTitle",
                 Toast.LENGTH_SHORT
             ).show()
+        }
+    }
+
+    fun showUrgePauseScreen(
+        context: Context,
+        packageName: String,
+        appName: String
+    ) {
+        val intent = Intent(ACTION_SHOW_URGE_PAUSE).apply {
+            setPackage(context.packageName)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+            putExtra(EXTRA_BLOCKED_PACKAGE, packageName)
+            putExtra(EXTRA_APP_NAME, appName)
+        }
+
+        val resolved = context.packageManager.resolveActivity(intent, 0)
+        if (resolved != null) {
+            try {
+                context.startActivity(intent)
+            } catch (_: Exception) {}
         }
     }
 }

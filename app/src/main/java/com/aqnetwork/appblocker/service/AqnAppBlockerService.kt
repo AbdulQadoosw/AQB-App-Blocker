@@ -10,10 +10,13 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
 import com.aqnetwork.appblocker.data.AppRuleRepository
+import com.aqnetwork.appblocker.model.AppRule
 import com.aqnetwork.appblocker.model.BlockReason
 import com.aqnetwork.appblocker.model.SafeAppsAllowlist
 import com.aqnetwork.appblocker.model.SettingsTamperGuard
+import com.aqnetwork.appblocker.model.ShortVideoBlocker
 import java.util.Calendar
 
 /**
@@ -21,9 +24,10 @@ import java.util.Calendar
  * 1. Instant (~50-100ms) detection and blocking of restricted apps on foreground switch.
  * 2. Live rootInActiveWindow cross-check so stale foreground state NEVER closes allowed
  *    apps or AQN App Blocker itself back to Home.
- * 3. Periodic 5s watchdog re-evaluation so expired Daytime Research sessions or 8:00 PM
- *    Night Focus transitions kick in immediately even if the user never leaves a blocked app.
- * 4. Active Anti-Tamper inspection of Android Settings / PackageInstaller without false triggers.
+ * 3. 5-10s "Urge-Surfing" Breathing Pause interception for configured apps.
+ * 4. In-App YouTube Shorts & Instagram/Facebook Reels anti-scroll blocker.
+ * 5. Periodic 5s watchdog re-evaluation for quota/session timers and 8 PM Night Focus.
+ * 6. Active Anti-Tamper inspection of Android Settings / PackageInstaller.
  */
 class AqnAppBlockerService : AccessibilityService() {
 
@@ -41,6 +45,18 @@ class AqnAppBlockerService : AccessibilityService() {
     @Volatile
     private var lastContentInspectMs: Long = 0L
 
+    @Volatile
+    private var lastShortVideoBlockMs: Long = 0L
+
+    @Volatile
+    private var lastShortInspectMs: Long = 0L
+
+    @Volatile
+    private var lastUrgePromptPackage: String = ""
+
+    @Volatile
+    private var lastUrgePromptMs: Long = 0L
+
     private val launcherPackages = HashSet<String>()
     private val imePackages = HashSet<String>()
 
@@ -50,8 +66,6 @@ class AqnAppBlockerService : AccessibilityService() {
                 AppRuleRepository.initialize(applicationContext)
                 AppRuleRepository.checkAndSyncTimeLimits()
 
-                // Prefer the LIVE root window package over cached lastForegroundPackage
-                // so entering AQN App Blocker, Home, or any allowed app never keeps a stale target!
                 val livePkg = getLiveRootPackageName()
                 val fgPkg = livePkg ?: lastForegroundPackage
 
@@ -93,8 +107,6 @@ class AqnAppBlockerService : AccessibilityService() {
 
         val eventType = event.eventType
 
-        // Always ignore keyboard IMEs and transient SystemUI overlays without touching anything,
-        // EXCEPT never allow stale blocked package to persist if we are returning to Home or Self!
         if (SafeAppsAllowlist.isSelfPackage(pkg)) {
             if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 lastForegroundPackage = ""
@@ -110,8 +122,6 @@ class AqnAppBlockerService : AccessibilityService() {
                 return
             }
 
-            // Cross-check active root window so background popups/WebViews inside an allowed app
-            // or inside AQN App Blocker do NOT hijack foreground tracking or kill the active app!
             val liveRootPkg = getLiveRootPackageName()
             if (liveRootPkg != null && (SafeAppsAllowlist.isSelfPackage(liveRootPkg) || launcherPackages.contains(liveRootPkg))) {
                 lastForegroundPackage = ""
@@ -126,17 +136,30 @@ class AqnAppBlockerService : AccessibilityService() {
                 return
             }
 
-            // 2. Instant App Block Check
-            evaluateAndEnforceAppBlock(lastForegroundPackage)
+            // 2. App Block / Urge-Surfing Pause / Short-Video Check
+            val blocked = evaluateAndEnforceAppBlock(lastForegroundPackage)
+            if (!blocked && AppRuleRepository.isProtectionEnabled() &&
+                ShortVideoBlocker.isSupportedApp(lastForegroundPackage) &&
+                AppRuleRepository.isBlockShortsAndReelsEnabled()
+            ) {
+                inspectForShortVideoFeed(lastForegroundPackage)
+            }
         } else if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            val nowMs = System.currentTimeMillis()
             if (SettingsTamperGuard.isSettingsOrInstallerPackage(pkg) &&
-                AppRuleRepository.isProtectionEnabled() &&
                 AppRuleRepository.isSettingsGuardEnabled()
             ) {
-                val nowMs = System.currentTimeMillis()
                 if (nowMs - lastContentInspectMs >= CONTENT_INSPECT_THROTTLE_MS) {
                     lastContentInspectMs = nowMs
                     inspectActiveWindowForTamper(pkg)
+                }
+            } else if (AppRuleRepository.isProtectionEnabled() &&
+                ShortVideoBlocker.isSupportedApp(pkg) &&
+                AppRuleRepository.isBlockShortsAndReelsEnabled()
+            ) {
+                if (nowMs - lastShortInspectMs >= SHORT_VIDEO_INSPECT_THROTTLE_MS) {
+                    lastShortInspectMs = nowMs
+                    inspectForShortVideoFeed(pkg)
                 }
             }
         }
@@ -178,31 +201,59 @@ class AqnAppBlockerService : AccessibilityService() {
         }
     }
 
-    private fun evaluateAndEnforceAppBlock(packageName: String) {
-        if (isExemptFromAppBlock(packageName)) return
+    /**
+     * Returns true if app was blocked or intercepted by Urge-Surfing Pause.
+     */
+    private fun evaluateAndEnforceAppBlock(packageName: String): Boolean {
+        if (isExemptFromAppBlock(packageName)) return false
 
         val now = Calendar.getInstance()
         val decision = AppRuleRepository.evaluatePackageNow(packageName, now)
-        if (!decision.isBlocked) return
 
-        // Master Protection pause only pauses MANUAL rules; Permanent Stealth, Time-Based schedules,
-        // and 8 PM - 8 AM Night Focus remain strictly immutable!
+        if (!decision.isBlocked) {
+            if (SettingsTamperGuard.isSettingsOrInstallerPackage(packageName)) return false
+
+            val rule = AppRuleRepository.getRuleByPackage(packageName)
+            val perAppPause = rule != null && rule.urgePauseEnabled
+            val globalGoalGate = AppRuleRepository.isGlobalGoalGateEnabled() && hasLauncherActivity(packageName)
+
+            if ((perAppPause || globalGoalGate) && AppRuleRepository.isProtectionEnabled()) {
+                val nowMs = System.currentTimeMillis()
+                if (!AppRuleRepository.hasValidUrgePass(packageName, nowMs)) {
+                    if (packageName == lastUrgePromptPackage && (nowMs - lastUrgePromptMs) < URGE_PROMPT_DEBOUNCE_MS) {
+                        return true
+                    }
+                    lastUrgePromptPackage = packageName
+                    lastUrgePromptMs = nowMs
+                    lastForegroundPackage = ""
+                    BlockScreenRouter.showUrgePauseScreen(
+                        context = this,
+                        packageName = packageName,
+                        appName = resolveFriendlyAppName(packageName, rule)
+                    )
+                    return true
+                }
+            }
+            return false
+        }
+
         val isStrictImmutableReason = decision.reason == BlockReason.PERMANENT_STEALTH ||
             decision.reason == BlockReason.CUSTOM_SCHEDULE ||
-            decision.reason == BlockReason.NIGHT_FOCUS_LOCK
+            decision.reason == BlockReason.NIGHT_FOCUS_LOCK ||
+            decision.reason == BlockReason.DAILY_QUOTA_EXHAUSTED ||
+            decision.reason == BlockReason.COOLDOWN_ACTIVE
         if (!AppRuleRepository.isProtectionEnabled() && !isStrictImmutableReason) {
-            return
+            return false
         }
 
         val nowMs = System.currentTimeMillis()
         if (packageName == lastBlockedPackage && (nowMs - lastBlockTimestampMs) < BLOCK_DEBOUNCE_MS) {
-            return
+            return true
         }
         lastBlockedPackage = packageName
         lastBlockTimestampMs = nowMs
         lastForegroundPackage = ""
 
-        // Immediately send user back to Home screen (~0.1s response)
         performGlobalAction(GLOBAL_ACTION_HOME)
 
         val rule = AppRuleRepository.getRuleByPackage(packageName)
@@ -211,10 +262,11 @@ class AqnAppBlockerService : AccessibilityService() {
             BlockReason.PERMANENT_STEALTH -> "Permanent Stealth Block"
             BlockReason.CUSTOM_SCHEDULE -> "Scheduled Focus Active"
             BlockReason.NIGHT_FOCUS_LOCK -> "Night Focus Lock (8 PM – 8 AM)"
+            BlockReason.DAILY_QUOTA_EXHAUSTED -> "Daily Session Limit Reached"
+            BlockReason.COOLDOWN_ACTIVE -> "Mandatory Cooldown Active"
             else -> "App Blocked by AQN Shield"
         }
 
-        // Launch overlay slightly after Home transition so OS animation doesn't cover it
         handler.postDelayed({
             BlockScreenRouter.showBlockedScreen(
                 context = this@AqnAppBlockerService,
@@ -225,6 +277,79 @@ class AqnAppBlockerService : AccessibilityService() {
                 isTamperBlock = false
             )
         }, OVERLAY_LAUNCH_DELAY_MS)
+        return true
+    }
+
+    private fun hasLauncherActivity(packageName: String): Boolean {
+        return try {
+            packageManager.getLaunchIntentForPackage(packageName) != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun resolveFriendlyAppName(packageName: String, rule: AppRule?): String {
+        if (rule != null && rule.appName.isNotBlank()) return rule.appName
+        return try {
+            val ai = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getApplicationInfo(packageName, 0)
+            }
+            packageManager.getApplicationLabel(ai).toString().takeIf { it.isNotBlank() } ?: packageName
+        } catch (_: Exception) {
+            packageName
+        }
+    }
+
+    private fun inspectForShortVideoFeed(foregroundPkg: String) {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastShortVideoBlockMs < SHORT_VIDEO_DEBOUNCE_MS) return
+
+        val root = try {
+            rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        } ?: return
+
+        val viewIds = ArrayList<String>(48)
+        val selectedLabels = ArrayList<String>(12)
+        try {
+            val rootPkg = root.packageName?.toString()?.trim()?.lowercase()
+            if (rootPkg != null && rootPkg != foregroundPkg) return
+            collectShortVideoSignals(root, viewIds, selectedLabels, depth = 0)
+        } finally {
+            try {
+                @Suppress("DEPRECATION")
+                root.recycle()
+            } catch (_: Exception) {}
+        }
+
+        val detected = ShortVideoBlocker.detectShortVideoFeed(
+            packageName = foregroundPkg,
+            viewIds = viewIds,
+            selectedTabLabels = selectedLabels
+        )
+        if (detected == ShortVideoBlocker.DetectedFeed.NONE) return
+
+        lastShortVideoBlockMs = nowMs
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        AppRuleRepository.recordShortVideoBlocked()
+
+        val label = when (detected) {
+            ShortVideoBlocker.DetectedFeed.YOUTUBE_SHORTS -> "YouTube Shorts"
+            ShortVideoBlocker.DetectedFeed.INSTAGRAM_REELS -> "Instagram Reels"
+            ShortVideoBlocker.DetectedFeed.FACEBOOK_REELS -> "Facebook Reels"
+            else -> "Short Video"
+        }
+        handler.post {
+            Toast.makeText(
+                applicationContext,
+                "$label Blocked — Stay Focused",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     private fun inspectActiveWindowForTamper(foregroundPkg: String) {
@@ -251,7 +376,8 @@ class AqnAppBlockerService : AccessibilityService() {
             windowTexts = collectedTexts,
             rules = AppRuleRepository.getAllRulesSnapshot(),
             protectionEnabled = AppRuleRepository.isProtectionEnabled(),
-            settingsGuardEnabled = AppRuleRepository.isSettingsGuardEnabled()
+            settingsGuardEnabled = AppRuleRepository.isSettingsGuardEnabled(),
+            isShieldPermanentlyLocked = AppRuleRepository.isShieldPermanentlyLocked()
         )
 
         if (!decision.shouldBlock) return
@@ -276,6 +402,36 @@ class AqnAppBlockerService : AccessibilityService() {
                 isTamperBlock = true
             )
         }, OVERLAY_LAUNCH_DELAY_MS)
+    }
+
+    private fun collectShortVideoSignals(
+        node: AccessibilityNodeInfo,
+        outViewIds: MutableList<String>,
+        outSelectedLabels: MutableList<String>,
+        depth: Int
+    ) {
+        if (depth > MAX_TREE_DEPTH || outViewIds.size >= MAX_COLLECTED_NODES) return
+
+        node.viewIdResourceName?.takeIf { it.isNotBlank() }?.let { outViewIds.add(it) }
+        if (node.isSelected) {
+            val txt = node.text?.toString()?.takeIf { it.isNotBlank() }
+                ?: node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+            if (txt != null) outSelectedLabels.add(txt)
+        }
+
+        val count = node.childCount
+        for (i in 0 until count) {
+            if (outViewIds.size >= MAX_COLLECTED_NODES) break
+            val child = node.getChild(i) ?: continue
+            try {
+                collectShortVideoSignals(child, outViewIds, outSelectedLabels, depth + 1)
+            } finally {
+                try {
+                    @Suppress("DEPRECATION")
+                    child.recycle()
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     private fun collectNodeTexts(
@@ -320,7 +476,6 @@ class AqnAppBlockerService : AccessibilityService() {
             }
         } catch (_: Exception) {}
 
-        // Common Android / OEM Launcher fallbacks if PackageManager resolved conditionally
         launcherPackages.addAll(
             listOf(
                 "com.android.launcher",
@@ -349,6 +504,9 @@ class AqnAppBlockerService : AccessibilityService() {
         private const val BLOCK_DEBOUNCE_MS = 1_000L
         private const val OVERLAY_LAUNCH_DELAY_MS = 120L
         private const val CONTENT_INSPECT_THROTTLE_MS = 200L
+        private const val SHORT_VIDEO_INSPECT_THROTTLE_MS = 350L
+        private const val SHORT_VIDEO_DEBOUNCE_MS = 850L
+        private const val URGE_PROMPT_DEBOUNCE_MS = 1_500L
         private const val MAX_TREE_DEPTH = 7
         private const val MAX_COLLECTED_NODES = 90
     }

@@ -15,8 +15,9 @@ class SafeAppsAllowlistTest {
         assertTrue(SafeAppsAllowlist.isProtectedPackage("com.aqnetwork.appblocker"))
         assertTrue(SafeAppsAllowlist.isProtectedPackage("com.aqnetwork.protector"))
 
-        // YouTube Studio
+        // YouTube Studio & Gmail
         assertTrue(SafeAppsAllowlist.isProtectedPackage("com.google.android.apps.youtube.creator"))
+        assertTrue(SafeAppsAllowlist.isProtectedPackage("com.google.android.gm"))
 
         // AI Chatbots
         assertTrue(SafeAppsAllowlist.isProtectedPackage("com.openai.chatgpt"))
@@ -24,6 +25,8 @@ class SafeAppsAllowlistTest {
         assertTrue(SafeAppsAllowlist.isProtectedPackage("com.google.android.apps.bard"))
         assertTrue(SafeAppsAllowlist.isProtectedPackage("ai.perplexity.app.android"))
         assertTrue(SafeAppsAllowlist.isProtectedPackage("com.deepseek.chat"))
+        assertTrue(SafeAppsAllowlist.isProtectedPackage("ai.x.grok"))
+        assertTrue(SafeAppsAllowlist.isProtectedPackage("com.microsoft.copilot"))
 
         // Essential Calling / SMS
         assertTrue(SafeAppsAllowlist.isProtectedPackage("com.google.android.dialer"))
@@ -32,6 +35,7 @@ class SafeAppsAllowlistTest {
 
     @Test
     fun socialAndBrowserApps_areAllowedToBeBlocked() {
+        assertFalse(SafeAppsAllowlist.isProtectedPackage("com.whatsapp"))
         assertFalse(SafeAppsAllowlist.isProtectedPackage("com.google.android.youtube"))
         assertFalse(SafeAppsAllowlist.isProtectedPackage("com.instagram.android"))
         assertFalse(SafeAppsAllowlist.isProtectedPackage("com.android.chrome"))

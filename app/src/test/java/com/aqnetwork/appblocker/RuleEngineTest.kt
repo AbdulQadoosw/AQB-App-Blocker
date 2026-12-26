@@ -122,4 +122,58 @@ class RuleEngineTest {
         assertTrue(engine.expireTimeLimits(calAt(10, 16)))
         assertTrue(engine.evaluatePackageNow("com.android.chrome", calAt(10, 16)).isBlocked)
     }
+
+    @Test
+    fun sessionQuotaAndCooldown_enforceDailyCapCooldownAndMidnightReset() {
+        val engine = RuleEngine()
+        val addRes = engine.addOrUpdateRule(
+            packageName = "com.example.social",
+            appName = "Social App",
+            mode = BlockMode.MANUAL,
+            hiddenOnLauncher = true,
+            urgePauseEnabled = true,
+            maxSessionsPerDay = 2,
+            sessionDurationMinutes = 10,
+            cooldownMinutes = 30,
+            now = calAt(10, 0)
+        )
+        assertTrue(addRes.success)
+        assertTrue(addRes.updatedRule!!.isHiddenFromLauncher())
+        assertTrue(addRes.updatedRule!!.urgePauseEnabled)
+
+        // Initially locked by quota mode (must start explicit session)
+        assertTrue(engine.evaluatePackageNow("com.example.social", calAt(10, 0)).isBlocked)
+        assertFalse(engine.toggleRule("com.example.social", calAt(10, 0)).success)
+
+        // Session 1/2 starts at 10:00 for 10 min
+        val s1 = engine.startResearchSession("com.example.social", 10, calAt(10, 0))
+        assertTrue(s1.success)
+        assertFalse(engine.evaluatePackageNow("com.example.social", calAt(10, 5)).isBlocked)
+
+        // Session 1 expires at 10:11 -> mandatory 30m cooldown until 10:41
+        assertTrue(engine.expireTimeLimits(calAt(10, 11)))
+        val cdDecision = engine.evaluatePackageNow("com.example.social", calAt(10, 20))
+        assertTrue(cdDecision.isBlocked)
+        assertEquals(BlockReason.COOLDOWN_ACTIVE, cdDecision.reason)
+
+        // Blocked from starting session 2 while in cooldown
+        assertFalse(engine.startResearchSession("com.example.social", 10, calAt(10, 20)).success)
+
+        // After cooldown (10:45), start session 2/2
+        val s2 = engine.startResearchSession("com.example.social", 10, calAt(10, 45))
+        assertTrue(s2.success)
+        assertFalse(engine.evaluatePackageNow("com.example.social", calAt(10, 50)).isBlocked)
+
+        // Session 2 expires at 10:56 -> daily quota (2/2) exhausted
+        assertTrue(engine.expireTimeLimits(calAt(10, 56)))
+        val exhaustedDecision = engine.evaluatePackageNow("com.example.social", calAt(11, 30))
+        assertTrue(exhaustedDecision.isBlocked)
+        assertEquals(BlockReason.DAILY_QUOTA_EXHAUSTED, exhaustedDecision.reason)
+        assertFalse(engine.startResearchSession("com.example.social", 10, calAt(12, 0)).success)
+
+        // Next day (Dec 9, 09:00) -> daily quota resets cleanly
+        val nextDay = calAt(9, 0).apply { add(Calendar.DAY_OF_MONTH, 1) }
+        val nextDaySession = engine.startResearchSession("com.example.social", 10, nextDay)
+        assertTrue(nextDaySession.success)
+    }
 }

@@ -35,11 +35,15 @@ object SafeAppsAllowlist {
         "com.google.android.gms",
         "com.android.vending",
         "com.android.packageinstaller",
-        "com.google.android.packageinstaller"
+        "com.google.android.packageinstaller",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller"
     )
 
-    /** Productivity, creator, and AI Chatbot apps protected 24/7. */
+    /** Productivity, creator, email, and AI Chatbot apps protected 24/7. */
     val PRODUCTIVITY_SAFE_PACKAGES: Set<String> = setOf(
+        // Email (Gmail)
+        "com.google.android.gm",
         // YouTube Creator Studio
         "com.google.android.apps.youtube.creator",
         // AI Chatbots & Assistants

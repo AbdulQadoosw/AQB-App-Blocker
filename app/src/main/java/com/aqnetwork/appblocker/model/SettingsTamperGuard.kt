@@ -5,13 +5,6 @@ import java.util.Calendar
 /**
  * Pure Kotlin anti-tamper detector evaluated whenever the foreground window belongs to
  * Android Settings, PackageInstaller, or OEM Security Centers.
- *
- * Allows normal Settings usage (Wi-Fi, Bluetooth, Display, Accessibility overview list)
- * while strictly blocking exact attempts to:
- * 1. Force Stop, Uninstall, Clear Data, or Disable AQN App Blocker
- * 2. Disable AQN App Blocker Shield inside its Accessibility detail toggle page
- * 3. Deactivate AQN App Blocker Guard in Device Admin Settings
- * 4. Change system Date & Time during active Night Focus or Time-Based schedules
  */
 object SettingsTamperGuard {
 
@@ -51,7 +44,6 @@ object SettingsTamperGuard {
         "com.aqnetwork.appblocker"
     )
 
-    // Exact detail-page action phrases only (no generic single words like "stop" or "accessibility")
     private val APP_TAMPER_ACTION_PHRASES = listOf(
         "force stop",
         "uninstall",
@@ -90,48 +82,55 @@ object SettingsTamperGuard {
     }
 
     /**
-     * Returns true when strict protection locks (Night Focus, Permanent Stealth,
-     * active Time-Based schedule, or active Manual rule) are currently enforced.
+     * Returns true when Permanent Shield Lock is armed OR strict/active locks are enforced.
      */
     fun shouldEnforceTamperLock(
         rules: List<AppRule>,
         protectionEnabled: Boolean,
         settingsGuardEnabled: Boolean,
+        isShieldPermanentlyLocked: Boolean = false,
         now: Calendar = Calendar.getInstance()
     ): Boolean {
+        if (isShieldPermanentlyLocked) return true
         if (!settingsGuardEnabled) return false
         if (ScheduleManager.isNightFocusActive(now)) return true
 
-        val hasStrictOrActiveRule = rules.any { rule ->
+        return rules.any { rule ->
             val decision = ScheduleManager.evaluateRuleBlockState(rule, now)
             if (!decision.isBlocked) return@any false
             if (decision.reason == BlockReason.PERMANENT_STEALTH ||
                 decision.reason == BlockReason.CUSTOM_SCHEDULE ||
-                decision.reason == BlockReason.NIGHT_FOCUS_LOCK
+                decision.reason == BlockReason.NIGHT_FOCUS_LOCK ||
+                decision.reason == BlockReason.DAILY_QUOTA_EXHAUSTED ||
+                decision.reason == BlockReason.COOLDOWN_ACTIVE
             ) {
                 true
             } else {
                 protectionEnabled
             }
         }
-        return hasStrictOrActiveRule
     }
 
-    /**
-     * Evaluates extracted lowercase text tokens from the active Settings / PackageInstaller window.
-     */
     fun inspectWindowTexts(
         foregroundPackage: String?,
         windowTexts: List<String>,
         rules: List<AppRule>,
         protectionEnabled: Boolean,
         settingsGuardEnabled: Boolean,
+        isShieldPermanentlyLocked: Boolean = false,
         now: Calendar = Calendar.getInstance()
     ): TamperDecision {
         if (!isSettingsOrInstallerPackage(foregroundPackage)) {
             return TamperDecision(false, TamperType.NONE)
         }
-        if (!shouldEnforceTamperLock(rules, protectionEnabled, settingsGuardEnabled, now)) {
+        if (!shouldEnforceTamperLock(
+                rules = rules,
+                protectionEnabled = protectionEnabled,
+                settingsGuardEnabled = settingsGuardEnabled,
+                isShieldPermanentlyLocked = isShieldPermanentlyLocked,
+                now = now
+            )
+        ) {
             return TamperDecision(false, TamperType.NONE)
         }
 
@@ -153,7 +152,7 @@ object SettingsTamperGuard {
                     shouldBlock = true,
                     tamperType = TamperType.DEVICE_ADMIN_TAMPER,
                     reasonTitle = "Anti-Tamper Guard Active",
-                    reasonDetail = "Device Admin protection cannot be deactivated while focus locks are active."
+                    reasonDetail = "Device Admin protection cannot be deactivated while shield lock is active."
                 )
             }
             if (UNINSTALL_DIALOG_KEYWORDS.any { combined.contains(it) }) {
@@ -161,20 +160,19 @@ object SettingsTamperGuard {
                     shouldBlock = true,
                     tamperType = TamperType.UNINSTALL_ATTEMPT,
                     reasonTitle = "Uninstall Blocked",
-                    reasonDetail = "AQN App Blocker cannot be uninstalled while protection locks are active."
+                    reasonDetail = "AQN App Blocker cannot be uninstalled while protection is locked."
                 )
             }
             if (APP_TAMPER_ACTION_PHRASES.any { combined.contains(it) }) {
                 return TamperDecision(
                     shouldBlock = true,
                     tamperType = TamperType.SELF_APP_OR_SERVICE_TAMPER,
-                    reasonTitle = "Service Protection Active",
-                    reasonDetail = "Force Stop, Uninstall, and Accessibility Disable are locked during active focus rules."
+                    reasonTitle = "Permanent Shield Protection",
+                    reasonDetail = "Force Stop, Uninstall, and Accessibility Disable are locked."
                 )
             }
         }
 
-        // Prevent cheating Night Focus or Time-Based schedules by changing device Date/Time detail controls
         val hasActiveTimeConstraint = ScheduleManager.isNightFocusActive(now) ||
             rules.any { it.isTimeBased() && ScheduleManager.isTimeRangeActive(it.scheduleStart, it.scheduleEnd, now) }
 
@@ -183,7 +181,7 @@ object SettingsTamperGuard {
                 shouldBlock = true,
                 tamperType = TamperType.DATE_TIME_CLOCK_TAMPER,
                 reasonTitle = "Clock Protection Active",
-                reasonDetail = "Date & Time settings are locked during scheduled focus to prevent schedule bypass."
+                reasonDetail = "Date & Time settings are locked during scheduled focus to prevent bypass."
             )
         }
 

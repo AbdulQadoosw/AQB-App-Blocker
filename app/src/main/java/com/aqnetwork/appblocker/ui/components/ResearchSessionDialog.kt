@@ -21,14 +21,19 @@ fun ResearchSessionDialog(
     onStartMinutes: (Int) -> Unit,
     onEndSession: () -> Unit
 ) {
-    val isActive = rule.researchSessionActive && rule.researchSessionExpiresAt > System.currentTimeMillis()
+    val nowMs = System.currentTimeMillis()
+    val isActive = rule.researchSessionActive && rule.researchSessionExpiresAt > nowMs
+    val usedToday = ScheduleManager.getEffectiveSessionsUsedToday(rule)
+    val hasQuota = rule.maxSessionsPerDay > 0
+    val quotaExhausted = hasQuota && usedToday >= rule.maxSessionsPerDay
+    val cooldownActive = hasQuota && !isActive && rule.cooldownUntilMillis > nowMs
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = BgCard,
         title = {
             Text(
-                text = "${rule.appName} Research Session",
+                text = if (hasQuota) "${rule.appName} Session Quota" else "${rule.appName} Research Session",
                 fontWeight = FontWeight.Bold,
                 fontSize = 17.sp,
                 color = FgText
@@ -39,15 +44,16 @@ fun ResearchSessionDialog(
                 when {
                     isNightFocusLocked -> {
                         Text(
-                            text = "Night Focus Active (8:00 PM – 8:00 AM)\n\n${rule.appName} is strictly locked during Night Focus to protect sleep. Timed research unlocks automatically at 8:00 AM.\n\n(AI Chatbots & YT Studio remain open 24/7.)",
+                            text = "Night Focus Active (8:00 PM – 8:00 AM)\n\n${rule.appName} is strictly locked during Night Focus to protect sleep. Timed sessions unlock at 8:00 AM.\n\n(AI Chatbots & YT Studio remain open 24/7.)",
                             fontSize = 13.sp,
                             color = WarningAmber
                         )
                     }
                     isActive -> {
-                        val rem = ScheduleManager.formatRemainingDuration(rule.researchSessionExpiresAt)
+                        val rem = ScheduleManager.formatRemainingDuration(rule.researchSessionExpiresAt, nowMs)
+                        val quotaInfo = if (hasQuota) " (Session $usedToday/${rule.maxSessionsPerDay})" else ""
                         Text(
-                            text = "Timed research active ($rem). ${rule.appName} is temporarily allowed and will automatically lock when the timer ends.",
+                            text = "Active session$quotaInfo: $rem. ${rule.appName} will lock automatically when time completes.",
                             fontSize = 13.sp,
                             color = SkyResearch
                         )
@@ -58,6 +64,40 @@ fun ResearchSessionDialog(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text("Lock Now", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    quotaExhausted -> {
+                        Text(
+                            text = "Daily Quota Exhausted ($usedToday/${rule.maxSessionsPerDay} sessions used today).\n\nResets automatically tomorrow at midnight.",
+                            fontSize = 13.sp,
+                            color = DangerRed
+                        )
+                    }
+                    cooldownActive -> {
+                        val cdRem = ScheduleManager.formatRemainingDuration(rule.cooldownUntilMillis, nowMs)
+                        Text(
+                            text = "Mandatory Cooldown Active ($cdRem).\n\nDaily Sessions Used: $usedToday/${rule.maxSessionsPerDay}. Wait for cooldown to finish before starting the next session.",
+                            fontSize = 13.sp,
+                            color = WarningAmber
+                        )
+                    }
+                    hasQuota -> {
+                        Text(
+                            text = "Quota: $usedToday/${rule.maxSessionsPerDay} sessions used today.\nEach session unlocks ${rule.appName} for ${rule.sessionDurationMinutes} min, followed by a ${rule.cooldownMinutes}-minute cooldown.",
+                            fontSize = 13.sp,
+                            color = FgSub
+                        )
+                        Button(
+                            onClick = { onStartMinutes(rule.sessionDurationMinutes) },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoFocus),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "Start ${rule.sessionDurationMinutes}m Session (${usedToday + 1}/${rule.maxSessionsPerDay})",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                     else -> {

@@ -3,6 +3,7 @@ package com.aqnetwork.appblocker.ui.components
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -10,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aqnetwork.appblocker.model.AppRule
@@ -28,7 +30,12 @@ fun RuleModeDialog(
         schedStart: String,
         schedEnd: String,
         nightFocusEnabled: Boolean,
-        allowTimedResearch: Boolean
+        allowTimedResearch: Boolean,
+        hiddenOnLauncher: Boolean,
+        urgePauseEnabled: Boolean,
+        maxSessionsPerDay: Int,
+        sessionDurationMinutes: Int,
+        cooldownMinutes: Int
     ) -> Unit,
     onRemove: (() -> Unit)? = null
 ) {
@@ -44,6 +51,24 @@ fun RuleModeDialog(
     }
     var allowTimedResearch by remember {
         mutableStateOf(existingRule?.allowTimedResearch ?: false)
+    }
+    var hiddenOnLauncher by remember {
+        mutableStateOf(existingRule?.hiddenOnLauncher ?: false)
+    }
+    var urgePauseEnabled by remember {
+        mutableStateOf(existingRule?.urgePauseEnabled ?: false)
+    }
+    var quotaEnabled by remember {
+        mutableStateOf((existingRule?.maxSessionsPerDay ?: 0) > 0)
+    }
+    var maxSessionsText by remember {
+        mutableStateOf((existingRule?.maxSessionsPerDay?.takeIf { it > 0 } ?: 2).toString())
+    }
+    var sessionMinsText by remember {
+        mutableStateOf((existingRule?.sessionDurationMinutes?.takeIf { it > 0 } ?: 15).toString())
+    }
+    var cooldownMinsText by remember {
+        mutableStateOf((existingRule?.cooldownMinutes?.takeIf { it > 0 } ?: 180).toString())
     }
     var confirmPermanent by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
@@ -84,7 +109,7 @@ fun RuleModeDialog(
                 ModeOptionRow(
                     selected = selectedMode == BlockMode.PERMANENT,
                     title = "Permanent (Stealth & Irreversible)",
-                    subtitle = "Locks forever and hides completely from all app lists.",
+                    subtitle = "Locks forever and hides completely from all lists & Focus Launcher.",
                     accentColor = DangerRed,
                     onClick = {
                         selectedMode = BlockMode.PERMANENT
@@ -172,17 +197,17 @@ fun RuleModeDialog(
                         )
                     }
                     Text(
-                        text = "Supports overnight windows (e.g. 20:00 to 08:00 or 20:00 to 12:00) & daytime hours.",
+                        text = "Supports overnight windows (e.g. 20:00 to 08:00) & daytime hours.",
                         fontSize = 11.sp,
                         color = FgSub
                     )
                 }
 
-                // Mode 3: Manual Toggle
+                // Mode 3: Manual Toggle & Quotas
                 ModeOptionRow(
                     selected = selectedMode == BlockMode.MANUAL,
-                    title = "Manual (Switchable ON / OFF)",
-                    subtitle = "Stays exactly as toggled until you change it.",
+                    title = "Manual (Control & Session Quota)",
+                    subtitle = "Switchable ON/OFF or strict Max Sessions + Cooldown.",
                     accentColor = PrimaryEmerald,
                     onClick = {
                         selectedMode = BlockMode.MANUAL
@@ -192,7 +217,7 @@ fun RuleModeDialog(
 
                 if (selectedMode == BlockMode.MANUAL) {
                     Column(
-                        modifier = Modifier.padding(start = 8.dp),
+                        modifier = Modifier.padding(start = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
@@ -217,16 +242,128 @@ fun RuleModeDialog(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Allow Daytime Research Timer (15–60m)",
+                                text = "Daily Session Quota & Cooldown",
                                 fontSize = 12.sp,
                                 color = FgText,
                                 modifier = Modifier.weight(1f)
                             )
                             Switch(
-                                checked = allowTimedResearch,
-                                onCheckedChange = { allowTimedResearch = it }
+                                checked = quotaEnabled,
+                                onCheckedChange = {
+                                    quotaEnabled = it
+                                    if (it) allowTimedResearch = true
+                                }
                             )
                         }
+
+                        if (quotaEnabled) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = maxSessionsText,
+                                    onValueChange = { maxSessionsText = it; validationError = null },
+                                    label = { Text("Max/Day", fontSize = 10.sp) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = FgText,
+                                        unfocusedTextColor = FgText,
+                                        focusedBorderColor = IndigoFocus,
+                                        unfocusedBorderColor = Border
+                                    )
+                                )
+                                OutlinedTextField(
+                                    value = sessionMinsText,
+                                    onValueChange = { sessionMinsText = it; validationError = null },
+                                    label = { Text("Mins", fontSize = 10.sp) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = FgText,
+                                        unfocusedTextColor = FgText,
+                                        focusedBorderColor = IndigoFocus,
+                                        unfocusedBorderColor = Border
+                                    )
+                                )
+                                OutlinedTextField(
+                                    value = cooldownMinsText,
+                                    onValueChange = { cooldownMinsText = it; validationError = null },
+                                    label = { Text("Cooldown(m)", fontSize = 10.sp) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1.2f),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = FgText,
+                                        unfocusedTextColor = FgText,
+                                        focusedBorderColor = IndigoFocus,
+                                        unfocusedBorderColor = Border
+                                    )
+                                )
+                            }
+                            Text(
+                                text = "e.g. 2 sessions × 15 min, then 180 min (3h) cooldown.",
+                                fontSize = 10.5.sp,
+                                color = FgSub
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Allow Daytime Research Timer (15–60m)",
+                                    fontSize = 12.sp,
+                                    color = FgText,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = allowTimedResearch,
+                                    onCheckedChange = { allowTimedResearch = it }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Focus Launcher Hide & 7s Urge Pause options (available for Schedule & Manual modes)
+                if (selectedMode != BlockMode.PERMANENT) {
+                    HorizontalDivider(color = Border)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Hide App in Focus Home Launcher",
+                            fontSize = 12.sp,
+                            color = FgText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = hiddenOnLauncher,
+                            onCheckedChange = { hiddenOnLauncher = it }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "7s Mindful Breathing Pause (Urge-Surfing)",
+                            fontSize = 12.sp,
+                            color = FgText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = urgePauseEnabled,
+                            onCheckedChange = { urgePauseEnabled = it }
+                        )
                     }
                 }
 
@@ -263,12 +400,29 @@ fun RuleModeDialog(
                         validationError = "Enter valid 24-hour times (HH:mm), e.g. 20:00 and 08:00."
                         return@Button
                     }
+                    var maxS = 0
+                    var durM = 15
+                    var cdM = 0
+                    if (selectedMode == BlockMode.MANUAL && quotaEnabled) {
+                        maxS = maxSessionsText.trim().toIntOrNull() ?: 0
+                        durM = sessionMinsText.trim().toIntOrNull() ?: 0
+                        cdM = cooldownMinsText.trim().toIntOrNull() ?: -1
+                        if (maxS <= 0 || durM <= 0 || cdM < 0) {
+                            validationError = "Enter valid numbers for Max/Day (>0), Mins (>0), and Cooldown (>=0)."
+                            return@Button
+                        }
+                    }
                     onSave(
                         selectedMode,
                         schedStart.trim(),
                         schedEnd.trim(),
                         nightFocusEnabled,
-                        allowTimedResearch
+                        allowTimedResearch || (maxS > 0),
+                        selectedMode == BlockMode.PERMANENT || hiddenOnLauncher,
+                        selectedMode != BlockMode.PERMANENT && urgePauseEnabled,
+                        maxS,
+                        durM,
+                        cdM
                     )
                 },
                 colors = ButtonDefaults.buttonColors(

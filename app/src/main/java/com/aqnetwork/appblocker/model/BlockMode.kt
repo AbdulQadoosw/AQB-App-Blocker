@@ -10,7 +10,7 @@ enum class BlockMode {
     /** Enforced automatically between custom start/end HH:mm hours (supports overnight windows). */
     TIME_BASED,
 
-    /** Standard user-controlled ON/OFF switch with optional Night Focus participation. */
+    /** Standard user-controlled ON/OFF switch with optional Night Focus & Session Quota. */
     MANUAL
 }
 
@@ -19,6 +19,8 @@ enum class BlockReason {
     PERMANENT_STEALTH,
     CUSTOM_SCHEDULE,
     NIGHT_FOCUS_LOCK,
+    DAILY_QUOTA_EXHAUSTED,
+    COOLDOWN_ACTIVE,
     MANUAL_ENABLED,
     RESEARCH_SESSION_ACTIVE,
     PROTECTED_ALLOWLIST

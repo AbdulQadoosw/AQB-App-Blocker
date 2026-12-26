@@ -26,7 +26,9 @@ import androidx.compose.ui.unit.sp
 import com.aqnetwork.appblocker.data.AppRuleRepository
 import com.aqnetwork.appblocker.model.AppRule
 import com.aqnetwork.appblocker.model.BlockMode
+import com.aqnetwork.appblocker.model.BlockReason
 import com.aqnetwork.appblocker.model.ScheduleManager
+import com.aqnetwork.appblocker.model.UrgeSurfingTracker
 import com.aqnetwork.appblocker.ui.components.ResearchSessionDialog
 import com.aqnetwork.appblocker.ui.theme.*
 import kotlinx.coroutines.delay
@@ -36,6 +38,12 @@ fun DashboardScreen(
     visibleRules: List<AppRule>,
     allRules: List<AppRule>,
     protectionEnabled: Boolean,
+    shieldPermanentlyLocked: Boolean,
+    urgesResistedToday: Int,
+    shortsBlockedToday: Int,
+    focusLauncherEnabled: Boolean,
+    blockShortsAndReelsEnabled: Boolean,
+    globalGoalGateEnabled: Boolean,
     isAccessibilityReady: Boolean,
     permissionsReadyCount: Int,
     onOpenAccessibilitySettings: () -> Unit,
@@ -46,6 +54,7 @@ fun DashboardScreen(
     val scrollState = rememberScrollState()
     var focusStatus by remember { mutableStateOf(ScheduleManager.getNightFocusStatus()) }
     var activeResearchRule by remember { mutableStateOf<AppRule?>(null) }
+    var showPermanentLockConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -71,6 +80,48 @@ fun DashboardScreen(
                 val res = AppRuleRepository.toggleRule(currentTarget.packageName)
                 Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
                 activeResearchRule = null
+            }
+        )
+    }
+
+    if (showPermanentLockConfirm) {
+        AlertDialog(
+            onDismissRequest = { showPermanentLockConfirm = false },
+            containerColor = BgCard,
+            title = {
+                Text(
+                    text = "Lock Shield Permanently?",
+                    fontWeight = FontWeight.Bold,
+                    color = FgText
+                )
+            },
+            text = {
+                Text(
+                    text = "Warning: This is irreversible.\n\nOnce locked, Master Shield and Settings & Clock Anti-Tamper can NEVER be turned off again. You will not be able to pause protection when willpower drops.",
+                    fontSize = 13.sp,
+                    color = FgSub
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        AppRuleRepository.lockShieldPermanently()
+                        showPermanentLockConfirm = false
+                        Toast.makeText(
+                            context,
+                            "Permanent Shield Lock Armed! Protection & Anti-Tamper are locked forever.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
+                ) {
+                    Text("Lock Shield Permanently", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPermanentLockConfirm = false }) {
+                    Text("Cancel", color = FgSub)
+                }
             }
         )
     }
@@ -172,8 +223,16 @@ fun DashboardScreen(
                         }
                     } else {
                         Switch(
-                            checked = protectionEnabled,
+                            checked = protectionEnabled || shieldPermanentlyLocked,
                             onCheckedChange = { wantEnable ->
+                                if (shieldPermanentlyLocked && !wantEnable) {
+                                    Toast.makeText(
+                                        context,
+                                        "Permanent Shield Lock is armed forever and cannot be disabled.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    return@Switch
+                                }
                                 val hasStrictImmutable = allRules.any {
                                     it.isPermanentStealth() ||
                                         (it.isTimeBased() && ScheduleManager.isTimeRangeActive(it.scheduleStart, it.scheduleEnd))
@@ -190,6 +249,54 @@ fun DashboardScreen(
                             },
                             colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = PrimaryEmerald)
                         )
+                    }
+                }
+                if (isAccessibilityReady) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    if (shieldPermanentlyLocked) {
+                        Surface(
+                            color = PrimaryEmerald.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = PrimaryEmerald,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "PERMANENT SHIELD LOCK ARMED — Master Shield & Anti-Tamper cannot be switched off.",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PrimaryEmerald
+                                )
+                            }
+                        }
+                    } else if (protectionEnabled) {
+                        OutlinedButton(
+                            onClick = { showPermanentLockConfirm = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = WarningAmber)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Arm Permanent Shield Lock (Irreversible)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -271,6 +378,88 @@ fun DashboardScreen(
             )
         }
 
+        // Today's Scientific Impact Card
+        val minutesSaved = UrgeSurfingTracker.estimateMinutesSaved(urgesResistedToday, shortsBlockedToday)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = BgCard),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Today's Scientific Focus Impact",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp,
+                        color = FgText
+                    )
+                    TextButton(
+                        onClick = onNavigateSettings,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.height(26.dp)
+                    ) {
+                        Text("Configure", fontSize = 11.sp, color = PrimaryEmerald, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        color = BgMain,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("$urgesResistedToday", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = PrimaryEmerald)
+                            Text("Urges Resisted", fontSize = 10.5.sp, color = FgSub)
+                        }
+                    }
+                    Surface(
+                        color = BgMain,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("$shortsBlockedToday", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = IndigoFocus)
+                            Text("Shorts Blocked", fontSize = 10.5.sp, color = FgSub)
+                        }
+                    }
+                    Surface(
+                        color = BgMain,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("~${minutesSaved}m", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = SkyResearch)
+                            Text("Time Reclaimed", fontSize = 10.5.sp, color = FgSub)
+                        }
+                    }
+                }
+                Text(
+                    text = "Goal Gate: ${if (globalGoalGateEnabled) "10s All Apps" else "Per-App"} • Shorts: ${if (blockShortsAndReelsEnabled) "ON" else "OFF"} • Focus Home: ${if (focusLauncherEnabled) "ON" else "OFF"}",
+                    fontSize = 11.sp,
+                    color = FgSub
+                )
+            }
+        }
+
         // Quick App Controls Header
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -337,7 +526,8 @@ fun DashboardScreen(
                         onActionClick = {
                             val isResActive = rule.researchSessionActive &&
                                 rule.researchSessionExpiresAt > System.currentTimeMillis()
-                            if (rule.allowTimedResearch && rule.mode == BlockMode.MANUAL &&
+                            if ((rule.allowTimedResearch || rule.maxSessionsPerDay > 0) &&
+                                rule.mode == BlockMode.MANUAL &&
                                 (decision.isBlocked || isResActive)
                             ) {
                                 activeResearchRule = rule
@@ -358,7 +548,7 @@ fun DashboardScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = "24/7 Safe Allowlist: YouTube Studio, ChatGPT, Claude, Gemini, Perplexity, Phone & SMS are permanently protected from blocking.",
+                text = "24/7 Safe Allowlist: Gmail, YouTube Studio, ChatGPT, Claude, Gemini, Perplexity, Phone & SMS are permanently protected from blocking.",
                 fontSize = 11.5.sp,
                 color = PrimaryEmerald,
                 modifier = Modifier.padding(12.dp)
@@ -423,6 +613,18 @@ private fun QuickRuleCard(
         rule.mode == BlockMode.TIME_BASED -> {
             btnLabel = if (decision.isBlocked) "LOCKED" else "ALLOWED"
             btnColor = if (decision.isBlocked) IndigoFocus else PrimaryEmerald
+        }
+        decision.reason == BlockReason.DAILY_QUOTA_EXHAUSTED -> {
+            btnLabel = "QUOTA"
+            btnColor = DangerRed
+        }
+        decision.reason == BlockReason.COOLDOWN_ACTIVE -> {
+            btnLabel = "WAIT"
+            btnColor = WarningAmber
+        }
+        rule.maxSessionsPerDay > 0 && decision.isBlocked -> {
+            btnLabel = "SESSION"
+            btnColor = IndigoFocus
         }
         rule.allowTimedResearch && decision.isBlocked -> {
             btnLabel = "RESEARCH"

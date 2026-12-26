@@ -28,6 +28,7 @@ import androidx.core.graphics.drawable.toBitmap
 import com.aqnetwork.appblocker.data.AppRuleRepository
 import com.aqnetwork.appblocker.model.AppRule
 import com.aqnetwork.appblocker.model.BlockMode
+import com.aqnetwork.appblocker.model.BlockReason
 import com.aqnetwork.appblocker.model.ScheduleManager
 import com.aqnetwork.appblocker.scanner.InstalledAppInfo
 import com.aqnetwork.appblocker.scanner.InstalledAppsScanner
@@ -95,7 +96,7 @@ fun AppsScreen(
             packageName = pkg,
             existingRule = existing,
             onDismiss = { dialogTargetPkg = null },
-            onSave = { mode, start, end, nightFocus, timedResearch ->
+            onSave = { mode, start, end, nightFocus, timedResearch, hiddenOnLauncher, urgePause, maxSess, sessDur, cooldownMins ->
                 val res = AppRuleRepository.addOrUpdateRule(
                     packageName = pkg,
                     appName = dialogTargetName,
@@ -105,6 +106,11 @@ fun AppsScreen(
                     enabled = if (mode == BlockMode.MANUAL) (existing?.enabled ?: true) else true,
                     nightFocusEnabled = nightFocus,
                     allowTimedResearch = timedResearch,
+                    hiddenOnLauncher = hiddenOnLauncher,
+                    urgePauseEnabled = urgePause,
+                    maxSessionsPerDay = maxSess,
+                    sessionDurationMinutes = sessDur,
+                    cooldownMinutes = cooldownMins,
                     category = dialogTargetCategory
                 )
                 val feedback = if (res.success && mode == BlockMode.PERMANENT) {
@@ -260,7 +266,8 @@ fun AppsScreen(
                                 val decision = ScheduleManager.evaluateRuleBlockState(rule)
                                 val isResActive = rule.researchSessionActive &&
                                     rule.researchSessionExpiresAt > System.currentTimeMillis()
-                                if (rule.allowTimedResearch && rule.mode == BlockMode.MANUAL &&
+                                if ((rule.allowTimedResearch || rule.maxSessionsPerDay > 0) &&
+                                    rule.mode == BlockMode.MANUAL &&
                                     (decision.isBlocked || isResActive)
                                 ) {
                                     researchDialogRule = rule
@@ -402,6 +409,18 @@ private fun RuleRowItem(
         rule.mode == BlockMode.TIME_BASED -> {
             btnText = if (decision.isBlocked) "LOCKED" else "FREE"
             btnColor = if (decision.isBlocked) IndigoFocus else PrimaryEmerald
+        }
+        decision.reason == BlockReason.DAILY_QUOTA_EXHAUSTED -> {
+            btnText = "QUOTA"
+            btnColor = DangerRed
+        }
+        decision.reason == BlockReason.COOLDOWN_ACTIVE -> {
+            btnText = "WAIT"
+            btnColor = WarningAmber
+        }
+        rule.maxSessionsPerDay > 0 && decision.isBlocked -> {
+            btnText = "SESSION"
+            btnColor = IndigoFocus
         }
         rule.allowTimedResearch && decision.isBlocked -> {
             btnText = "UNLOCK"

@@ -47,6 +47,37 @@
             </intent-filter>
         </activity>
 
+        <!-- Scientific 7-Second Urge-Surfing Breathing Pause Overlay -->
+        <activity
+            android:name=".ui.UrgePauseActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Material.NoActionBar">
+            <intent-filter>
+                <action android:name="com.aqnetwork.appblocker.ACTION_SHOW_URGE_PAUSE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Minimalist Focus Home Launcher (Enabled dynamically when user activates Focus Home Mode) -->
+        <activity
+            android:name=".ui.FocusLauncherActivity"
+            android:enabled="false"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="AQN Focus Home"
+            android:launchMode="singleTask"
+            android:stateNotNeeded="true"
+            android:theme="@android:style/Theme.Material.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <!-- Step 2: Real-Time Accessibility App Blocker & Anti-Tamper Service -->
         <service
             android:name=".service.AqnAppBlockerService"

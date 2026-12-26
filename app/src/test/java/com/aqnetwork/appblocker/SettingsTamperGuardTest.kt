@@ -141,4 +141,32 @@ class SettingsTamperGuardTest {
         )
         assertFalse(decision.shouldBlock)
     }
+
+    @Test
+    fun permanentShieldLock_enforcesAntiTamperEvenWithNoRulesAndDaytime() {
+        assertTrue(
+            SettingsTamperGuard.shouldEnforceTamperLock(
+                rules = emptyList(),
+                protectionEnabled = true,
+                settingsGuardEnabled = false,
+                isShieldPermanentlyLocked = true,
+                now = calAt(14, 0)
+            )
+        )
+
+        val forceStopDuringPermanentLock = SettingsTamperGuard.inspectWindowTexts(
+            foregroundPackage = "com.android.settings",
+            windowTexts = listOf("App info", "AQN App Blocker", "Force stop", "Uninstall"),
+            rules = emptyList(),
+            protectionEnabled = true,
+            settingsGuardEnabled = true,
+            isShieldPermanentlyLocked = true,
+            now = calAt(14, 0)
+        )
+        assertTrue(forceStopDuringPermanentLock.shouldBlock)
+        assertEquals(
+            SettingsTamperGuard.TamperType.SELF_APP_OR_SERVICE_TAMPER,
+            forceStopDuringPermanentLock.tamperType
+        )
+    }
 }

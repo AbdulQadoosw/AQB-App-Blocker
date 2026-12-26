@@ -68,6 +68,14 @@ private fun AqnMainScaffold() {
     val allRules by AppRuleRepository.allRulesFlow.collectAsState()
     val protectionEnabled by AppRuleRepository.protectionEnabledFlow.collectAsState()
     val settingsGuardEnabled by AppRuleRepository.settingsGuardEnabledFlow.collectAsState()
+    val shieldPermanentlyLocked by AppRuleRepository.shieldPermanentlyLockedFlow.collectAsState()
+    val blockShortsAndReelsEnabled by AppRuleRepository.blockShortsAndReelsFlow.collectAsState()
+    val focusLauncherEnabled by AppRuleRepository.focusLauncherEnabledFlow.collectAsState()
+    val urgesResistedToday by AppRuleRepository.urgesResistedTodayFlow.collectAsState()
+    val shortsBlockedToday by AppRuleRepository.shortsBlockedTodayFlow.collectAsState()
+    val globalGoalGateEnabled by AppRuleRepository.globalGoalGateEnabledFlow.collectAsState()
+    val goalGateAutoOpen by AppRuleRepository.goalGateAutoOpenFlow.collectAsState()
+    val userGoalStatement by AppRuleRepository.userGoalStatementFlow.collectAsState()
 
     var currentTab by remember { mutableStateOf("overview") }
 
@@ -83,12 +91,16 @@ private fun AqnMainScaffold() {
     var isBatteryReady by remember {
         mutableStateOf(ServiceStatusHelper.isBatteryOptimizationIgnored(context))
     }
+    var isDefaultHomeReady by remember {
+        mutableStateOf(ServiceStatusHelper.isDefaultHomeLauncher(context))
+    }
 
     fun refreshPermissionStates() {
         isAccessibilityReady = ServiceStatusHelper.isAccessibilityServiceEnabled(context)
         isDeviceAdminReady = ServiceStatusHelper.isDeviceAdminEnabled(context)
         isOverlayReady = ServiceStatusHelper.isOverlayPermissionGranted(context)
         isBatteryReady = ServiceStatusHelper.isBatteryOptimizationIgnored(context)
+        isDefaultHomeReady = ServiceStatusHelper.isDefaultHomeLauncher(context)
         AppRuleRepository.checkAndSyncTimeLimits()
     }
 
@@ -161,6 +173,12 @@ private fun AqnMainScaffold() {
                     visibleRules = visibleRules,
                     allRules = allRules,
                     protectionEnabled = protectionEnabled,
+                    shieldPermanentlyLocked = shieldPermanentlyLocked,
+                    urgesResistedToday = urgesResistedToday,
+                    shortsBlockedToday = shortsBlockedToday,
+                    focusLauncherEnabled = focusLauncherEnabled,
+                    blockShortsAndReelsEnabled = blockShortsAndReelsEnabled,
+                    globalGoalGateEnabled = globalGoalGateEnabled,
                     isAccessibilityReady = isAccessibilityReady,
                     permissionsReadyCount = permissionsReadyCount,
                     onOpenAccessibilitySettings = {
@@ -177,6 +195,13 @@ private fun AqnMainScaffold() {
                     allRules = allRules,
                     protectionEnabled = protectionEnabled,
                     settingsGuardEnabled = settingsGuardEnabled,
+                    shieldPermanentlyLocked = shieldPermanentlyLocked,
+                    blockShortsAndReelsEnabled = blockShortsAndReelsEnabled,
+                    focusLauncherEnabled = focusLauncherEnabled,
+                    isDefaultHomeLauncher = isDefaultHomeReady,
+                    globalGoalGateEnabled = globalGoalGateEnabled,
+                    goalGateAutoOpen = goalGateAutoOpen,
+                    userGoalStatement = userGoalStatement,
                     isAccessibilityEnabled = isAccessibilityReady,
                     isDeviceAdminEnabled = isDeviceAdminReady,
                     isOverlayEnabled = isOverlayReady,
